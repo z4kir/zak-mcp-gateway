@@ -6,15 +6,15 @@ import { Tool } from "@modelcontextprotocol/sdk/types.js";
  */
 export const MCP_SEARCH_TOOLS: Tool = {
   name: "mcp_search_tools",
-  description: "Find tools on the connected MCP servers. Returns signatures for mcp_call_tool.",
+  description: "Find tools (query), or get signatures of tools you know by name (tools) before their first call.",
   inputSchema: {
     type: "object",
     properties: {
       query: { type: "string", description: "What you want to do" },
+      tools: { type: "array", items: { type: "string" }, description: "server__tool names: their full signatures" },
       limit: { type: "number" },
       detail: { type: "string", description: "\"full\" = signatures for every hit" }
-    },
-    required: ["query"]
+    }
   }
 };
 
@@ -77,8 +77,8 @@ export const MCP_RUN_CODE: Tool = {
 
 export const MCP_STATUS: Tool = {
   name: "mcp_status",
-  description: "Server states and errors. reconnect: server id or all.",
-  inputSchema: { type: "object", properties: { reconnect: { type: "string" } } }
+  description: "Server states and errors. reconnect: server id or all. notes: a server's own instructions.",
+  inputSchema: { type: "object", properties: { reconnect: { type: "string" }, notes: { type: "string" } } }
 };
 
 export const MCP_GET_SKILL: Tool = {
@@ -92,11 +92,11 @@ export const MCP_GET_SKILL: Tool = {
 };
 
 const SLIM_DESCRIPTIONS: Record<string, string> = {
-  mcp_search_tools: "Find tools by intent; returns signatures.",
+  mcp_search_tools: "Find tools (query) or get signatures of named tools (tools).",
   mcp_call_tool: "Call a tool by name (or several via calls); big results return a handle.",
   mcp_get_result: "Read a stored result: page, grep, fields, path, raw, count, group_by, distinct, sort.",
   mcp_get_skill: "Load a skill by name.",
-  mcp_status: "Server states and errors; reconnect: id or \"all\".",
+  mcp_status: "Server states and errors; reconnect; notes.",
   mcp_run_code: "Run JS in a sandbox: await call(tool, args); only the return value comes back."
 };
 

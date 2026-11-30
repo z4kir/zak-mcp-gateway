@@ -129,7 +129,7 @@ test("B1 hot signatures: most-used tools from the stats log go into the instruct
   // reuse the first session's pool so the tool exists in this catalog
   g2.pool.getTool = n => first.gateway.pool.getTool(n);
   await g2.initialize();
-  assert.match(g2.getInstructions(), /Call directly, no search needed:\ntestdb__mock_read_db\(\{ table: string, perPage\?: number \}\)$/);
+  assert.match(g2.getInstructions(), /Signatures, call these directly:\ntestdb__mock_read_db\(\{ table: string, perPage\?: number \}\)$/);
   assert.ok(fs.existsSync(`${first.tmp}/stats.jsonl`));
   await g2.close();
 });
@@ -235,6 +235,7 @@ test("C1 cacheGroup: a write on one server clears cached reads of another server
     extraServers: { other: { command: "node", args: [mockServerPath], cacheGroup: "backend" } }
   });
   t.after(g.close);
+  await g.call("mcp_search_tools", { tools: ["other__mock_write_db"] });
   const first = await g.call("mcp_call_tool", { tool_name: "testdb__mock_read_db", arguments: { table: "x" }, project_fields: ["written"] });
   await g.call("mcp_call_tool", { tool_name: "other__mock_write_db", arguments: { table: "x", data: {} }, confirm: true });
   const again = await g.call("mcp_call_tool", { tool_name: "testdb__mock_read_db", arguments: { table: "x" }, project_fields: ["written"] });
@@ -248,6 +249,7 @@ test("C2 write receipts: short {ok,id} reply, full echo behind a handle, full:tr
   const g = await startGateway({ server: { results: { writeReceipts: true } } });
   t.after(g.close);
   const data = { id: 7, name: "Widget", notes: "lorem ipsum ".repeat(200) };
+  await g.call("mcp_search_tools", { tools: ["testdb__mock_write_db"] });
   const r = await g.call("mcp_call_tool", { tool_name: "testdb__mock_write_db", arguments: { table: "t", data }, confirm: true });
   assert.match(r.text, /^\{"ok":true,"id":7,"name":"Widget"\}\n\[(r\d+): full reply\]$/);
   const h = r.text.match(/\[(r\d+): full reply\]/)[1];
@@ -275,6 +277,7 @@ test("C3 $ref: stored data flows into another call without passing through the m
   t.after(g.close);
   const src = await g.call("mcp_call_tool", { tool_name: "testdb__mock_read_db", arguments: { table: "x", perPage: 40 } });
   const h = src.text.match(/\[(r\d+):/)[1];
+  await g.call("mcp_search_tools", { tools: ["testdb__mock_write_db"] });
 
   const copy = await g.call("mcp_call_tool", {
     tool_name: "testdb__mock_write_db",
@@ -416,7 +419,7 @@ test("v0.4 #1 pinned signatures: configured tools are callable without searching
   const g = await startGateway({ gateway: { discovery: { pinnedSignatures: ["testdb__mock_write_*", "testdb__mock_read_db"] } } });
   t.after(g.close);
   const ins = g.client.getInstructions();
-  assert.match(ins, /Call directly, no search needed:\ntestdb__mock_read_db\(\{ table: string, perPage\?: number \}\)\ntestdb__mock_write_db\(\{ table: string, data: object \}\)/);
+  assert.match(ins, /Signatures, call these directly:\ntestdb__mock_read_db\(\{ table: string, perPage\?: number \}\)\ntestdb__mock_write_db\(\{ table: string, data: object \}\)/);
   assert.ok(!ins.includes("mock_get_note("), "only matching tools are pinned");
 });
 
@@ -682,7 +685,7 @@ test("v0.4.2 check: prints every server's outcome and exits 1 when one fails", a
   const ok = spawnSync(process.execPath, ["dist/cli.js", "check", "--config", good.file], { encoding: "utf-8" });
   assert.equal(ok.status, 0, ok.stderr);
   assert.match(ok.stdout, /testdb\s+ok, 8 tools/);
-  assert.match(ok.stdout, /Tool definitions per model request: ~\d+ tokens direct vs ~\d+ via the gateway \(8 tools\)/);
+  assert.match(ok.stdout, /Tool definitions per model request: up to ~\d+ tokens direct vs ~\d+ via the gateway \(8 tools\)/);
   assert.match(ok.stdout, /Every server connected\./);
 
   const bad = await tempConfig({ testdb: "mock", broken: { command: "node", args: ["-e", "process.exit(3)"] } });

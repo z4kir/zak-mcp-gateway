@@ -91,7 +91,9 @@ export class GatewayServer {
       cacheEnabled: g.cache.enabled,
       inlineTokenLimit: g.results.inlineTokenLimit,
       warnOnInjection: g.safety.warnOnInjection,
-      writeReceipts: g.results.writeReceipts
+      writeReceipts: g.results.writeReceipts,
+      signatureFirst: g.calls.signatureFirst,
+      strictArgs: g.calls.strictArgs
     });
   }
 
@@ -185,7 +187,8 @@ export class GatewayServer {
       gatewaySchemaTokens: t.gateway
     });
     log.info(
-      `${t.tools} downstream tools. Tool definitions: ~${t.direct} tokens direct vs ~${t.gateway} via gateway` +
+      `${t.tools} downstream tools. Tool definitions: up to ~${t.direct} tokens direct vs ~${t.gateway} via gateway` +
+        " (hosts that load MCP tools on demand, such as Claude Code, send much less than the direct figure)" +
         (this.options.passthrough ? " (passthrough mode: no optimization)" : "")
     );
   }
@@ -247,7 +250,33 @@ export class GatewayServer {
     return formatStatusTable(this.serverRows());
   }
 
+  /** Full signatures (with parameter descriptions) of tools the agent names, in one reply. */
+  private signaturesOf(names: string[], started: number): ToolResult {
+    const parts = names.map(name => {
+      const tool = this.pool.resolveTool(name);
+      if (!tool || !this.policy.isVisible(tool)) {
+        const near = this.discovery
+          .search(name.replace(/[_:./]+/g, " "), 3, 0.3, t => this.policy.isVisible(t))
+          .map(m => m.namespacedName);
+        return `// "${name}" not found.${near.length ? ` Did you mean: ${near.join(", ")}?` : ""}`;
+      }
+      this.dispatcher.markSeen(tool.namespacedName);
+      return SchemaTranspiler.transpileToTypeScript(tool);
+    });
+    const text = parts.join("\n\n");
+    this.stats.recordCall({ via: "search", tool: "mcp_search_tools", rawTokens: 0, sentTokens: estimateTokens(text), cacheHit: false, ms: Date.now() - started });
+    return { content: [{ type: "text", text }] };
+  }
+
   private async handleStatus(args: Record<string, unknown>): Promise<ToolResult> {
+    const notesFor = typeof args.notes === "string" ? args.notes.trim() : "";
+    if (notesFor) {
+      if (!(notesFor in this.config.mcpServers)) {
+        return { content: [{ type: "text", text: `Unknown server "${notesFor}". Servers: ${Object.keys(this.config.mcpServers).join(", ")}` }], isError: true };
+      }
+      const own = this.pool.getServerInstructions(notesFor);
+      return { content: [{ type: "text", text: own ? `[${notesFor} notes]\n${own}` : `${notesFor} sent no instructions of its own.` }] };
+    }
     const target = typeof args.reconnect === "string" ? args.reconnect.trim() : "";
     const notes: string[] = [];
     if (target) {
@@ -365,12 +394,25 @@ export class GatewayServer {
   private buildInstructions(): string {
     if (this.options.passthrough) return "";
     const d = this.config.gateway.discovery;
+    const sigFirst = this.config.gateway.calls.signatureFirst;
+    const statusTool = this.config.gateway.status.tool;
+    // Do not invite blind calls by name: a model that only sees names guesses argument names.
     const lines = [
-      "Tools below run via mcp_call_tool by name (a wrong argument returns the signature); use mcp_search_tools only if unsure. project_fields = only the fields you need."
+      "Before a tool's first call, get its signature: listed below, mcp_search_tools by query, or " +
+        '{"tools": [names]} for several at once. Don\'t guess argument names. ' +
+        (sigFirst !== "off" ? `An unseen ${sigFirst === "all" ? "tool" : "write tool"} returns its signature instead of running. ` : "") +
+        "Call with mcp_call_tool, independent calls together in one calls: [...] batch; project_fields = only the fields you need."
     ];
     const mode: CatalogMode = d.catalog ?? (d.catalogInInstructions ? "names" : "off");
     const labels = Object.fromEntries(Object.entries(this.config.mcpServers).map(([id, c]) => [id, c.label]));
-    lines.push(...buildCatalog(this.visibleTools(), mode, labels));
+    const visible = this.visibleTools();
+    // Pinned servers' tools are real tools (with schemas): no need to list their names again.
+    const direct = visible.filter(t => t.isPinned);
+    this.dispatcher.markSeen(...direct.map(t => t.namespacedName));
+    lines.push(...buildCatalog(visible.filter(t => !t.isPinned), mode, labels));
+    for (const id of [...new Set(direct.map(t => t.serverId))]) {
+      lines.push(`${id}${labels[id] ? ` [${labels[id]}]` : ""}: ${direct.filter(t => t.serverId === id).length} tools exposed directly as tools (with their schemas)`);
+    }
     const failed = this.pool.serverStatus().filter(st => st.state === "failed" || st.state === "disconnected");
     if (failed.length) {
       const why = failed.map(st => `${st.serverId} (${clipText(st.error ?? st.state, 100)})`).join("; ");
@@ -388,23 +430,33 @@ export class GatewayServer {
       ? this.stats.topTools(d.hotSignatures).map(name => this.pool.getTool(name)).filter((t): t is DownstreamTool => !!t && this.policy.isVisible(t))
       : [];
     const ready = [...new Map([...pinned, ...hot].map(t => [t.namespacedName, t])).values()];
-    if (ready.length) lines.push(`Call directly, no search needed:\n${ready.map(t => SchemaTranspiler.oneLine(t)).join("\n")}`);
+    if (ready.length) {
+      this.dispatcher.markSeen(...ready.map(t => t.namespacedName));
+      lines.push(`Signatures, call these directly:\n${ready.map(t => SchemaTranspiler.oneLine(t)).join("\n")}`);
+    }
 
     const knowledge = this.knowledge.instructionsBlock();
     if (knowledge) lines.push(knowledge);
 
-    if (d.serverInstructionsMaxChars > 0) {
-      for (const [serverId, cfg] of Object.entries(this.config.mcpServers)) {
-        if (cfg.forwardInstructions === false) continue;
-        const own = this.pool.getServerInstructions(serverId);
-        if (!own) continue;
-        // The catalog already lists this server's tools: drop sentences that are tool inventories.
-        const names = mode === "off" ? [] : this.visibleTools().filter(t => t.serverId === serverId).map(t => t.name);
-        const text = dropToolInventory(own, names).replace(/\s+/g, " ").trim();
-        if (!text) continue;
-        const capped = text.length > d.serverInstructionsMaxChars ? `${text.slice(0, d.serverInstructionsMaxChars)}…` : text;
-        lines.push(`[${serverId} notes] ${capped}`);
+    // A server's own instructions often carry its workflow (which call comes first, which
+    // context to set). Losing them made a live agent run fail most of its writes.
+    for (const [serverId, cfg] of Object.entries(this.config.mcpServers)) {
+      const own = this.pool.getServerInstructions(serverId);
+      if (!own) continue;
+      const onDemand = `mcp_status {"notes": "${serverId}"}`;
+      if (cfg.forwardInstructions === false || d.serverInstructionsMaxChars === 0) {
+        log.warn(`[startup] ${serverId} has ${own.length} chars of its own instructions that are not forwarded; agents may miss its workflow rules.${statusTool ? ` They get a pointer to ${onDemand}.` : ""}`);
+        if (statusTool) lines.push(`[${serverId} notes] not shown here (${own.length} chars of the server's own rules). Read them with ${onDemand} before using ${serverId}.`);
+        continue;
       }
+      // The catalog already lists this server's tools: drop sentences that are mere tool inventories.
+      const names = mode === "off" ? [] : visible.filter(t => t.serverId === serverId).map(t => t.name);
+      const text = dropToolInventory(own, names).replace(/\s+/g, " ").trim();
+      if (!text) continue;
+      const capped = text.length > d.serverInstructionsMaxChars
+        ? `${text.slice(0, d.serverInstructionsMaxChars)}…${statusTool ? ` (full: ${onDemand})` : ""}`
+        : text;
+      lines.push(`[${serverId} notes] ${capped}`);
     }
     return lines.join("\n");
   }
@@ -460,7 +512,12 @@ export class GatewayServer {
     switch (name) {
       case "mcp_search_tools": {
         const started = Date.now();
+        const wanted = Array.isArray(args.tools) ? args.tools.map(String).filter(Boolean).slice(0, 25) : [];
+        if (wanted.length) return this.signaturesOf(wanted, started);
         const query = String(args.query ?? "");
+        if (!query.trim()) {
+          return { content: [{ type: "text", text: 'mcp_search_tools needs a query, or {"tools": ["server__tool", ...]} for signatures of named tools.' }], isError: true };
+        }
         const limit = typeof args.limit === "number" ? args.limit : this.config.gateway.discovery.maxSearchResults;
         const matches = this.discovery.search(query, limit, this.config.gateway.discovery.minScore, t => this.policy.isVisible(t));
         if (args.detail === "schema") {
@@ -470,9 +527,11 @@ export class GatewayServer {
             .map(m => this.pool.getTool(m.namespacedName))
             .filter((x): x is DownstreamTool => !!x)
             .map(x => ({ name: x.namespacedName, description: x.description, inputSchema: pinnedSchema(x, this.policy.confirmWritesEnabled(x.serverId)), access: x.access }));
+          this.dispatcher.markSeen(...defs.map(x => x.name));
           return { content: [{ type: "text", text: JSON.stringify(defs) }] };
         }
         const full = args.detail === "full" ? matches.length : this.config.gateway.discovery.fullSignatures;
+        this.dispatcher.markSeen(...matches.slice(0, full).map(m => m.namespacedName));
         const skill = this.knowledge.match(query);
         const skillLine = skill ? `Relevant skill: ${skill.name} (load it with mcp_get_skill first)\n\n` : "";
         const text = matches.length
@@ -645,7 +704,17 @@ export class GatewayServer {
   }
 }
 
-/** Remove lines/sentences naming 3+ of the server's tools (an inventory the catalog already gives). */
+/** Words that make a sentence a procedure ("call a first, then b") rather than a tool list. */
+const PROCEDURE_WORDS = new Set([
+  "then", "first", "before", "after", "next", "call", "calling", "use", "using", "must", "always", "never",
+  "when", "if", "until", "once", "start", "finish", "require", "required", "requires", "only", "do", "dont", "not"
+]);
+
+/**
+ * Remove sentences that are mere inventories of the server's tools (the catalog already lists
+ * them). Sentences that describe a procedure are kept even when they name several tools: they
+ * carry the server's workflow, and losing it made a live agent run fail most of its writes.
+ */
 export function dropToolInventory(text: string, toolNames: string[]): string {
   if (toolNames.length === 0) return text;
   const names = new Set(toolNames.map(n => n.toLowerCase()));
@@ -655,8 +724,11 @@ export function dropToolInventory(text: string, toolNames: string[]): string {
       line
         .split(/(?<=[.;])\s+/)
         .filter(sentence => {
-          const words = new Set(sentence.toLowerCase().match(/[a-z0-9_]+/g) ?? []);
-          return [...names].filter(n => words.has(n)).length < 3;
+          const words = sentence.toLowerCase().replace(/'/g, "").match(/[a-z0-9_]+/g) ?? [];
+          const hits = words.filter(w => names.has(w)).length;
+          if (hits < 3) return true;
+          if (words.some(w => PROCEDURE_WORDS.has(w))) return true;
+          return hits / words.length < 0.3;
         })
         .join(" ")
     )

@@ -72,6 +72,7 @@ test("v0.5 #3 a dropped connection is marked disconnected and the next call reco
 test("v0.5 #4 confirmWrites per server: local writes run, the live server asks first", async t => {
   const g = await startGateway({ gateway: { safety: { confirmWrites: false } }, extraServers: { live: { ...mock(), confirmWrites: true } } });
   t.after(g.close);
+  await g.call("mcp_search_tools", { tools: ["testdb__mock_write_db", "live__mock_write_db"] });
   const local = await g.call("mcp_call_tool", { tool_name: "testdb__mock_write_db", arguments: { table: "a", data: { v: 1 } } });
   assert.ok(!local.isError, local.text);
   const live = await g.call("mcp_call_tool", { tool_name: "live__mock_write_db", arguments: { table: "a", data: { v: 1 } } });
@@ -199,6 +200,7 @@ test("v0.5 #3 a remote server that restarts: a read reconnects on a fresh sessio
   assert.match(await status(g), /^remote\s+ok\s+2\b/m);
 
   await remote.restart();
+  await g.call("mcp_search_tools", { tools: ["remote__update_record"] });
   const write = args => g.call("mcp_call_tool", { tool_name: "remote__update_record", arguments: args, confirm: true });
   let w = await write({ id: 7 });
   if (w.isError) {

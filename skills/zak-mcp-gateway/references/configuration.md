@@ -125,6 +125,7 @@ The agent calls `wf__repo_overview` once. Steps follow the normal safety rules, 
 | `results` (per server) | `inlineTokenLimit`, `maxStringChars`, `distill: full / light / off`, `writeReceipts` |
 | `synonyms`, `defaultArgs`, `forwardInstructions` | Per-server search vocabulary, injected default arguments, forwarding of the server's own instructions |
 | `access`, `writeIf`, `cache`, `cacheTtlSeconds`, `cacheGroup` | Per-tool read/write overrides, argument-based writes, per-server cache control and shared invalidation |
+| `gateway.calls` (0.6) | `signatureFirst` (`writes`: an unseen write tool returns its signature instead of running; `all`; `off`), `strictArgs` (true: reject argument names the tool does not declare, with a did-you-mean) |
 | `gateway.status` | `tool` (true: expose `mcp_status`), `file` (status.json path; default next to the stats log, `false` = none), `retryAfterMs` (30000) |
 | `gateway.startupWaitMs` | Longest wait for the servers before answering the agent's handshake (15000; `0` = wait for all). Slower servers keep connecting, and calls to them wait for them. |
 | `gateway.cache` | `enabled`, `exactMatchTtlSeconds` (300), `maxEntries` (1000): identical read calls are answered from memory |

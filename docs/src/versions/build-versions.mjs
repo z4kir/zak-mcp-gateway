@@ -223,6 +223,40 @@ const VERSIONS = [
       "mcp_status adds about 38 tokens per request; turn it off with gateway.status.tool: false.",
       "The agent's /mcp list still shows only the gateway: that is by design, since listing every server would bring back every tool schema."
     ]
+  },
+  {
+    version: "0.6.0",
+    date: "30 Nov 2026",
+    theme: "Fewer wasted calls in live agent runs",
+    summary: "A live run on a large private app-builder server (254 tools) cost 2.2x the tokens of a direct connection through 0.5.0: the agent guessed argument names, lost the server's workflow notes, and every miss left a long error in the history. This version attacks each cause and makes failures visible.",
+    analogy: "The concierge now hands you the form before you fill it in, keeps the office's house rules on the desk instead of cutting them, and keeps a tally of every form that came back.",
+    added: [
+      ["Signature first", "A write tool the agent has not looked up returns its signature instead of running on guessed arguments; the same call then runs. Pinned tools and searched tools are exempt.", "gateway.calls.signatureFirst"],
+      ["Signatures by name", "mcp_search_tools with tools: [names] returns the full signatures of several tools in one call, so the agent can look up everything it needs before a task.", "mcp_search_tools tools"],
+      ["Strict arguments", "Argument names a tool does not declare are rejected with a did-you-mean (code for app_code, operations for ops) instead of reaching the server.", "gateway.calls.strictArgs"],
+      ["Short errors", "A wrong argument returns only the problem and the one-line signature, not the full description, so less stays in the history.", "built in"],
+      ["Instructions", "The agent is told to get signatures before a first call and to batch independent calls, instead of being invited to call by name.", "built in"],
+      ["Server notes kept", "A server's workflow sentences are no longer cut as tool inventories; notes are capped at 1,500 characters instead of 600 with the rest on demand (mcp_status notes); when forwarding is off, a pointer and a start-up warning.", "discovery.serverInstructionsMaxChars, forwardInstructions"],
+      ["Failed calls in report", "report shows failed calls by kind, retries of the same tool, and the tokens their replies cost; write confirmations and signatures shown are counted apart.", "zak-mcp-gateway report"],
+      ["Live-model benchmark", "tests/benchmark-live.mjs runs one prompt through Claude Code headless per setup and reports its own usage, requests and failed calls.", "npm run bench:live"]
+    ],
+    fixed: [
+      ["The inventory filter dropped sentences that name 3+ tools, including workflow steps such as call begin_change, then create_table, then commit_change", "Procedures are kept; only real tool lists are dropped"],
+      ["A write with wrong arguments first asked for confirmation, then failed on the second call", "Arguments are checked first: one round trip per mistake"],
+      ["Unknown arguments were passed to the server unless its schema forbade extras", "Rejected with a did-you-mean (strictArgs)"],
+      ["check and report presented the tool-definition saving as certain", "Shown as a maximum: hosts that load tools on demand, such as Claude Code, send far less"],
+      ["The stats log could store calls out of order", "Writes are queued, so report can count retries"]
+    ],
+    measured: [
+      ["Live, Claude Code 2.1, unfamiliar app-builder test server, build a small app (1 run each)", "direct 451k input tokens; 0.5.0 416k (one other 0.5.0 run had 6 guessed-argument failures in 12 calls); 0.6.0 302k (0.67x direct); 0.6.0 with the server pinned 385k; all built the app correctly"],
+      ["Live, GitHub + filesystem, read 3 lists and write 3 notes (1 run each)", "direct 977k input tokens, $1.17; 0.5.0 194k; 0.6.0 272k, $0.25; no failed calls in any setup"],
+      ["Tests", "94 of 94 pass (10 new)"]
+    ],
+    notes: [
+      "Single live runs vary a lot: measure on your own servers with npm run bench:live before relying on any saving.",
+      "On hosts that load MCP tools on demand (Claude Code), the gateway saves mainly on large results; for a server with compact results it may save little. pinned: true on such a server exposes its tools directly while results are still trimmed.",
+      "Set calls.signatureFirst to off and calls.strictArgs to false to get the 0.5 behaviour back."
+    ]
   }
 ];
 
