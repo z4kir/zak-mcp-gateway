@@ -142,7 +142,7 @@ Native Windows (not WSL): start `npx` through `cmd /c`:
 
 Follow these rules whenever the gateway's tools are available.
 
-1. **Call by name when you can.** The server instructions list the tool names (`server__tool`). If you know the exact name and arguments, call `mcp_call_tool` straight away. Otherwise run one `mcp_search_tools` with a plain-language query (for example `"list open issues"`), then call the tool it returns. Do not search again for a tool you have already seen.
+1. **Know a tool's signature before its first call; never guess argument names.** The instructions list tool names (`server__tool`), not their arguments, and guessed names (`code` for `app_code`, `per_page` for `perPage`) were the main cost in live runs. Before a task, fetch the signatures of every tool you will use in one call: `mcp_search_tools` with `{"tools": ["server__a", "server__b", ...]}`. Or search by intent with a `query`. Pinned signatures in the instructions can be called directly. Do not fetch a signature you have already seen. If a server's notes say "read them with `mcp_status {"notes": ...}`", read them first: they carry that server's workflow (for example which call sets the context).
 2. **Ask for less.** Use the server's own filters and limits in `arguments` (for example `per_page`, `state`). Pass `project_fields` to keep only the fields you need, such as `["number", "title", "user.login"]`.
 3. **Use handles, do not re-run.** A big result returns a preview and a handle such as `r3`. Use `mcp_get_result` with that handle and `offset`/`limit` (paging), `grep` (regex), `fields`, `path` (one field in full), or `count`, `group_by`, `distinct`, `sort` (`"-x"` sorts descending). Use `raw: true` only when the exact original text is needed.
 4. **Batch independent reads** in one turn: `mcp_call_tool` with `calls: [{"tool_name": "...", "arguments": {...}}, ...]`.
@@ -176,6 +176,9 @@ Follow these rules whenever the gateway's tools are available.
 | `[config] <id>.env.<VAR> references an unset environment variable; skipped.` | Ask the user to set `VAR` in their shell or in the agent's MCP `env`, then restart. |
 | `[config] <id>.env.<KEY> looks like a hard-coded secret.` | Replace the literal value with `${KEY}` and set it in the environment. |
 | `Tool "x" not found. Did you mean: ...?` | Use the suggested `server__tool` name, or `mcp_search_tools`. |
+| `Invalid arguments for <tool>: unknown "x" (did you mean "y"?); missing required "z". Signature: ...` | The reply names the problem and the one-line signature. Fix exactly those arguments and call again. Fetch signatures before first use next time (rule 1). |
+| `Not run: first call to <tool>, whose signature you have not seen yet.` | Intended for write tools you have not looked up. Compare your arguments with the signature shown, then send the same call again. |
+| `[<server> notes] not shown here (...). Read them with mcp_status {"notes": "<server>"}` | Read the notes before using that server: they hold its own rules and workflow. |
 | `Server "<id>" is read-only; ...`, `Gateway is in read-only mode; ...` or `... blocked by the gateway allow/deny policy.` | Intended by the config (`readOnly`, `safety.readOnly`, `safety.allow` / `safety.deny`). Change it only if the user asks. |
 | `$ref r3 is unknown or expired; re-run the tool that produced it.` | Run the tool again. Only the latest results are kept (50 by default). |
 | GitHub server: rate-limit errors | Without a token GitHub allows 60 requests per hour. Ask the user to set `GITHUB_PERSONAL_ACCESS_TOKEN`. |

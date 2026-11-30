@@ -147,7 +147,8 @@ async function check(args: string[]): Promise<void> {
     console.log(`  ${s.serverId.padEnd(width)}  ${result}${label ? `  [${label}]` : ""}`);
   }
   const t = gateway.schemaTokens();
-  console.log(`Tool definitions per model request: ~${t.direct} tokens direct vs ~${t.gateway} via the gateway (${t.tools} tools)`);
+  console.log(`Tool definitions per model request: up to ~${t.direct} tokens direct vs ~${t.gateway} via the gateway (${t.tools} tools)`);
+  console.log("  The direct figure is a maximum: hosts that load MCP tools on demand (Claude Code) send far less, so there the saving comes mostly from smaller results.");
   console.log(`Finished in ${((Date.now() - started) / 1000).toFixed(1)} s. ` +
     (failed.length ? `${failed.length} of ${status.length} failed.` : "Every server connected."));
   await gateway.close().catch(() => undefined);
@@ -237,7 +238,8 @@ async function report(args: string[]): Promise<void> {
   if (sessions.length) {
     const last = sessions[sessions.length - 1];
     console.log("Tool definitions sent with every model request (latest session):");
-    console.log(`  direct MCP: ~${last.baselineSchemaTokens} tokens   via gateway: ~${last.gatewaySchemaTokens} tokens   saved: ${pct(last.baselineSchemaTokens - last.gatewaySchemaTokens, last.baselineSchemaTokens)}\n`);
+    console.log(`  direct MCP: up to ~${last.baselineSchemaTokens} tokens   via gateway: ~${last.gatewaySchemaTokens} tokens   saved: up to ${pct(last.baselineSchemaTokens - last.gatewaySchemaTokens, last.baselineSchemaTokens)}`);
+    console.log("  (hosts that load MCP tools on demand, such as Claude Code, send far less than the direct figure)\n");
   }
 
   const byTool = new Map<string, CallRecord[]>();
@@ -266,6 +268,40 @@ async function report(args: string[]): Promise<void> {
   console.log("\nTurns by kind (each is one model request):");
   for (const [via, cs] of [...byVia].sort((a, b) => b[1].length - a[1].length)) {
     console.log(`  ${via.padEnd(12)} ${String(cs.length).padStart(5)} calls  ${String(sum(cs, "sentTokens")).padStart(8)} tokens sent`);
+  }
+
+  // Calls that did no work: each one is a model request, and its reply stays in the history.
+  const failed = calls.filter(c => c.blocked && c.blocked !== "confirm" && c.blocked !== "signature_first");
+  const prompted = calls.filter(c => c.blocked === "confirm" || c.blocked === "signature_first");
+  console.log(`\nFailed calls: ${failed.length} of ${calls.length} (${pct(failed.length, calls.length)})`);
+  if (failed.length) {
+    const byKind = new Map<string, number>();
+    for (const c of failed) byKind.set(c.blocked!, (byKind.get(c.blocked!) ?? 0) + 1);
+    const labels: Record<string, string> = {
+      invalid_args: "wrong or missing arguments",
+      unknown_tool: "unknown tool name",
+      downstream: "error from the server",
+      policy: "blocked by the safety policy",
+      budget: "session budget used up",
+      ref: "bad $ref",
+      error: "other"
+    };
+    for (const [kind, n] of [...byKind].sort((a, b) => b[1] - a[1])) {
+      console.log(`  ${(labels[kind] ?? kind).padEnd(30)} ${String(n).padStart(5)}`);
+    }
+    // A retry: the same tool called again right after it failed.
+    let retries = 0;
+    for (let i = 1; i < calls.length; i++) {
+      if (calls[i - 1].blocked && calls[i - 1].blocked !== "confirm" && calls[i].tool === calls[i - 1].tool) retries++;
+    }
+    const top = [...failed.reduce((m, c) => m.set(c.tool, (m.get(c.tool) ?? 0) + 1), new Map<string, number>())]
+      .sort((a, b) => b[1] - a[1]).slice(0, 5).map(([tool, n]) => `${tool} ×${n}`);
+    console.log(`  retries of the same tool right after a failure: ${retries}`);
+    console.log(`  most failing: ${top.join(", ")}`);
+    console.log(`  tokens of failure replies (stay in the history): ~${sum(failed, "sentTokens")}`);
+  }
+  if (prompted.length) {
+    console.log(`Gateway questions (not failures): ${prompted.filter(c => c.blocked === "confirm").length} write confirmations, ${prompted.filter(c => c.blocked === "signature_first").length} signatures shown before a first call`);
   }
 
   // Learned default fields: what agents keep asking for from stored results, per tool.

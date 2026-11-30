@@ -34,7 +34,7 @@ Measured on the public GitHub and filesystem MCP servers ([BENCHMARK.md](BENCHMA
 
 ## Requirements
 
-- Node.js 20+ and npm; `zak-mcp-gateway` 0.5.0 or newer (the agent installs the latest).
+- Node.js 20+ and npm; `zak-mcp-gateway` 0.6.0 or newer (the agent installs the latest).
 - An agent that supports MCP servers and `SKILL.md` skills: Claude Code or Antigravity (both tested end to end), or Cursor (setup written from its documentation).
 
 ## What it installs and connects to

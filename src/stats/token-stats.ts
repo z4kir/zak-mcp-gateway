@@ -124,12 +124,17 @@ export class TokenStats {
     return sum;
   }
 
+  /** Appends run one after another, so the log keeps call order (report counts retries from it). */
+  private writeQueue: Promise<void> = Promise.resolve();
+
   private write(record: StatsRecord): void {
     this.records.push(record);
     if (!this.enabled || !this.logPath) return;
-    fs.appendFile(this.logPath, JSON.stringify(record) + "\n", err => {
-      if (err) log.warn(`[stats] write failed: ${err.message}`);
-    });
+    const logPath = this.logPath;
+    const line = JSON.stringify(record) + "\n";
+    this.writeQueue = this.writeQueue
+      .then(() => fs.promises.appendFile(logPath, line))
+      .catch(err => log.warn(`[stats] write failed: ${(err as Error).message}`));
   }
 }
 

@@ -183,7 +183,7 @@ test("arg validator repairs near-miss names and string numbers", () => {
   assert.equal(r.errors.length, 0);
   assert.equal(r.fixes.length, 2);
   const bad = validateArgs(listCommits, { repo: "r", bogus: 1 });
-  assert.deepEqual(bad.errors, ['unknown parameter "bogus"', 'missing required "owner"']);
+  assert.deepEqual(bad.errors, ['unknown "bogus"', 'missing required "owner"']);
   assert.deepEqual(validateArgs(listCommits, '{"owner":"o","repo":"r"}').args, { owner: "o", repo: "r" });
 });
 

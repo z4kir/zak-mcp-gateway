@@ -82,7 +82,7 @@ export const GatewayDiscoveryConfigSchema = z.object({
   /** Put one-line signatures of the N most-used tools (from the stats log) in the instructions. */
   hotSignatures: z.number().int().nonnegative().default(0),
   /** Max characters of each downstream server's own instructions to forward (0 = none). */
-  serverInstructionsMaxChars: z.number().int().nonnegative().default(600),
+  serverInstructionsMaxChars: z.number().int().nonnegative().default(1500),
   /**
    * Tools whose one-line signatures always go into the instructions, so the agent can call
    * them without searching (globs over namespaced names, e.g. "lean__ap_create_*").
@@ -190,6 +190,21 @@ export const GatewayKnowledgeConfigSchema = z.object({
   maxRulesChars: z.number().positive().default(6000)
 });
 
+/**
+ * How calls are checked before they run. Guessed arguments were the main cost in a live
+ * agent run: each miss is one more model request, and its reply stays in the history.
+ */
+export const GatewayCallsConfigSchema = z.object({
+  /**
+   * A tool called by name whose signature the agent has not seen in this session (not pinned,
+   * not returned by a search, not called before) is not run; its signature comes back instead.
+   * "writes" (default): only for write tools. "all": every tool. "off": run it.
+   */
+  signatureFirst: z.enum(["off", "writes", "all"]).default("writes"),
+  /** Reject arguments the tool does not declare (unless its schema allows extras), with a did-you-mean. */
+  strictArgs: z.boolean().default(true)
+});
+
 /** How the gateway reports the state of its servers. */
 export const GatewayStatusConfigSchema = z.object({
   /** Expose mcp_status (state, tools, last error per server; can reconnect). */
@@ -213,7 +228,7 @@ export const GatewayClientFeaturesSchema = z.object({
 export const GatewayConfigSchema = z.object({
   gateway: z.object({
     name: z.string().default("zak-mcp-gateway"),
-    version: z.string().default("0.5.0"),
+    version: z.string().default("0.6.0"),
     logLevel: z.enum(["debug", "info", "warn", "error"]).default("info"),
     /**
      * Longest wait (ms) for downstream servers before answering the agent's MCP handshake.
@@ -222,6 +237,7 @@ export const GatewayConfigSchema = z.object({
      */
     startupWaitMs: z.number().int().nonnegative().default(15_000),
     status: GatewayStatusConfigSchema.default({}),
+    calls: GatewayCallsConfigSchema.default({}),
     cache: GatewayCacheConfigSchema.default({}),
     discovery: GatewayDiscoveryConfigSchema.default({}),
     results: GatewayResultsConfigSchema.default({}),

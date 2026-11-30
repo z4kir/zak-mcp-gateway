@@ -18,6 +18,10 @@ export interface DispatcherOptions {
   inlineTokenLimit: number;
   warnOnInjection: boolean;
   writeReceipts?: boolean;
+  /** gateway.calls.signatureFirst */
+  signatureFirst?: "off" | "writes" | "all";
+  /** gateway.calls.strictArgs */
+  strictArgs?: boolean;
 }
 
 const MAX_BATCH = 50;
@@ -39,35 +43,70 @@ export class ExecutionDispatcher {
     private options: DispatcherOptions
   ) {}
 
+  /** Tools whose signature the agent has seen in this session (pinned, searched, shown, or called). */
+  private seen = new Set<string>();
+
+  public markSeen(...names: string[]): void {
+    for (const n of names) this.seen.add(n);
+  }
+
+  public hasSeen(name: string): boolean {
+    return this.seen.has(name);
+  }
+
   public async executeTool(payload: ToolCallPayload, via = "call"): Promise<ToolResult> {
     const started = Date.now();
     const tool = this.pool.resolveTool(payload.tool_name);
     if (!tool || !this.policy.isVisible(tool)) {
-      return this.fail(this.unknownToolMessage(payload.tool_name), payload.tool_name, via, started);
+      return this.fail(this.unknownToolMessage(payload.tool_name), payload.tool_name, via, started, "unknown_tool");
     }
 
     const budgetError = this.budgetError();
-    if (budgetError) return this.fail(budgetError, tool.namespacedName, via, started);
+    if (budgetError) return this.fail(budgetError, tool.namespacedName, via, started, "budget");
 
     let resolvedArgs: unknown;
     try {
       resolvedArgs = resolveRefs(payload.arguments, this.egress.store).value;
     } catch (err) {
-      return this.fail((err as Error).message, tool.namespacedName, via, started);
+      return this.fail((err as Error).message, tool.namespacedName, via, started, "ref");
     }
 
     const withDefaults = this.applyDefaultArgs(tool, resolvedArgs);
     const access = this.accessFor(tool, withDefaults);
-    const decision = this.policy.check({ ...tool, access }, payload.confirm === true);
-    if (!decision.allowed) return this.fail(decision.reason, tool.namespacedName, via, started, "policy");
 
-    const check = validateArgs(tool, withDefaults);
+    // Arguments first: a wrong argument then costs one round trip, not a confirmation and a failure.
+    // The reply names only the problem and the one-line signature, so little stays in the history.
+    const check = validateArgs(tool, withDefaults, { strict: this.options.strictArgs !== false });
     if (check.errors.length > 0) {
+      this.seen.add(tool.namespacedName);
       return this.fail(
-        `Invalid arguments for ${tool.namespacedName}: ${check.errors.join("; ")}.\n${SchemaTranspiler.transpileToTypeScript(tool)}`,
-        tool.namespacedName, via, started
+        `Invalid arguments for ${tool.namespacedName}: ${check.errors.join("; ")}. Signature: ${SchemaTranspiler.oneLine(tool)}`,
+        tool.namespacedName, via, started, "invalid_args"
       );
     }
+
+    const decision = this.policy.check({ ...tool, access }, payload.confirm === true);
+    if (!decision.allowed) {
+      if (decision.needsConfirmation) {
+        this.seen.add(tool.namespacedName);
+        return this.fail(
+          `${decision.reason} The arguments are valid for: ${SchemaTranspiler.oneLine(tool)}`,
+          tool.namespacedName, via, started, "confirm"
+        );
+      }
+      return this.fail(decision.reason, tool.namespacedName, via, started, "policy");
+    }
+
+    // Signature first: a tool called by name whose signature the agent never saw is not run;
+    // the signature comes back instead (one short reply instead of a guessed call).
+    if (via === "call" && this.needsSignatureFirst(tool, access)) {
+      this.seen.add(tool.namespacedName);
+      return this.fail(
+        `Not run: first call to ${tool.namespacedName}, whose signature you have not seen yet. Check your arguments against it, then send the same call again:\n${SchemaTranspiler.transpileToTypeScript(tool)}`,
+        tool.namespacedName, via, started, "signature_first"
+      );
+    }
+    this.seen.add(tool.namespacedName);
 
     const { raw, cacheHit } = await this.callDownstream(tool, check.args, access, payload.fresh === true);
     const serverConfig = this.pool.getServerConfig(tool.serverId);
@@ -98,9 +137,16 @@ export class ExecutionDispatcher {
       rawTokens: outcome.rawTokens,
       sentTokens: outcome.sentTokens,
       cacheHit,
+      ...(raw.isError ? { blocked: "downstream" } : {}),
       ms: Date.now() - started
     });
     return outcome.result;
+  }
+
+  private needsSignatureFirst(tool: DownstreamTool, access: ToolAccess): boolean {
+    const mode = this.options.signatureFirst ?? "off";
+    if (mode === "off" || tool.isPinned || this.seen.has(tool.namespacedName)) return false;
+    return mode === "all" || access === "write";
   }
 
   /**
@@ -174,7 +220,7 @@ export class ExecutionDispatcher {
     const access = this.accessFor(tool, withDefaults);
     const decision = this.policy.check({ ...tool, access }, opts.confirm, opts.inCodeMode ?? false);
     if (!decision.allowed) throw new Error(decision.reason);
-    const check = validateArgs(tool, withDefaults);
+    const check = validateArgs(tool, withDefaults, { strict: this.options.strictArgs !== false });
     if (check.errors.length) throw new Error(`Invalid arguments for ${tool.namespacedName}: ${check.errors.join("; ")}`);
 
     const { raw, cacheHit } = await this.callDownstream(tool, check.args, access);
